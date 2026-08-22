@@ -318,7 +318,7 @@ impl UiBackend for DesktopUiBackend {
         let is_bold = query.is_bold;
         let is_italic = query.is_italic;
 
-        let query = fontdb::Query {
+        let exact_query = fontdb::Query {
             families: &[Family::Name(name)],
             weight: if is_bold {
                 fontdb::Weight::BOLD
@@ -333,8 +333,26 @@ impl UiBackend for DesktopUiBackend {
             ..Default::default()
         };
 
+        // Native Flash Player falls back to the regular face of the family and
+        // synthesizes bold/italic when no matching style exists. fontdb's query
+        // only returns faces matching the requested weight/style, so a family
+        // without a bold face (e.g. SimSun on Windows) fails outright for bold
+        // text and the text renders blank. Retry without the weight/style
+        // constraints and register the font under the *requested* style so
+        // exact lookups succeed.
+        let id = self.font_database.query(&exact_query).or_else(|| {
+            if is_bold || is_italic {
+                self.font_database.query(&fontdb::Query {
+                    families: &[Family::Name(name)],
+                    ..Default::default()
+                })
+            } else {
+                None
+            }
+        });
+
         // It'd be nice if we can get the full list of candidates... Feature request?
-        if let Some(id) = self.font_database.query(&query)
+        if let Some(id) = id
             && let Some(face) = self.font_database.face(id)
         {
             tracing::info!(
@@ -342,7 +360,13 @@ impl UiBackend for DesktopUiBackend {
                 face.post_script_name
             );
 
-            match load_fontdb_font(name.to_string(), face, self.device_font_renderer) {
+            match load_fontdb_font(
+                name.to_string(),
+                face,
+                self.device_font_renderer,
+                is_bold,
+                is_italic,
+            ) {
                 Ok(font_definition) => register(font_definition),
                 Err(error) => tracing::error!("Error loading font from fontdb: {error}"),
             }
@@ -479,9 +503,15 @@ fn load_fontdb_font(
     name: String,
     face: &FaceInfo,
     device_font_renderer: DeviceFontRenderer,
+    requested_bold: bool,
+    requested_italic: bool,
 ) -> Result<FontDefinition<'static>> {
-    let is_bold = face.weight > fontdb::Weight::NORMAL;
-    let is_italic = face.style != fontdb::Style::Normal;
+    // Register the font under the *requested* style: when the face came from a
+    // relaxed lookup (the family has no matching weight/style), this mirrors
+    // native Flash's synthesized bold/italic instead of leaving the requested
+    // style unresolvable. For exact matches this equals the face's own style.
+    let is_bold = requested_bold;
+    let is_italic = requested_italic;
 
     match &face.source {
         fontdb::Source::File(path) => load_font_from_file(
