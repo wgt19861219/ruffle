@@ -1,0 +1,29 @@
+name: Build patched desktop (Windows x64)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    name: Build Windows x86_64 (patched)
+    runs-on: windows-2025
+    steps:
+      - name: Clone repo
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cargo build
+        run: cargo build --locked --package ruffle_desktop --profile dist --features jpegxr --target x86_64-pc-windows-msvc
+        env:
+          RUSTFLAGS: -Ctarget-feature=+crt-static
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ruffle-windows-x86_64-patched
+          path: target/x86_64-pc-windows-msvc/dist/ruffle_desktop.exe
